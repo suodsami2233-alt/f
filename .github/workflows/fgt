@@ -1,0 +1,57 @@
+name: Build POCO M8 Pro 2.8GHz Kernel (6.1.157)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git curl bc bison flex libssl-dev libelf-dev cpio python3 zstd lz4
+
+      - name: Setup Clang & Kernel Source (6.1.157-android14-11)
+        run: |
+          mkdir -p kernel_build && cd kernel_build
+          git clone --depth=1 -b android14-6.1-2026-03_r27 https://android.googlesource.com/kernel/common kernel
+          mkdir -p clang && cd clang
+          curl -fL https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-14.0.0_r1/clang-r487747c.tar.gz -o clang.tar.gz
+          tar -xzf clang.tar.gz
+          rm -f clang.tar.gz
+
+      - name: Integrate SukiSU-Nova
+        run: |
+          cd kernel_build/kernel
+          git clone --depth=1 -b main https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
+          ln -sf "$PWD/KernelSU/kernel" drivers/kernelsu
+          printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> drivers/Makefile
+          python3 -c 'p="drivers/Kconfig"; c=open(p).read(); i=c.rfind("endmenu"); open(p,"w").write(c[:i]+"\nsource \"drivers/kernelsu/Kconfig\"\n"+c[i:])'
+
+      - name: Apply 2.8GHz Prime Core Overclock Patch
+        run: |
+          cd kernel_build/kernel
+          python3 -c 'import re; p="drivers/cpufreq/qcom-cpufreq-hw.c"; c=open(p).read(); m=re.search(r"dev_pm_opp_add\([^;]+;", c); assert m; t=m.group(0); r=t+"\n\t\tif (policy->cpu == 7 && freq == 2700000) dev_pm_opp_add(cpu_dev, 2800000UL * 1000, volt + 25000);"; open(p,"w").write(c.replace(t,r,1))'
+
+      - name: Compile GKI Image
+        run: |
+          cd kernel_build/kernel
+          export PATH="$PWD/../clang/bin:$PATH"
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+          ./scripts/config -e CONFIG_KSU
+          ./scripts/config -e CONFIG_KSU
+          ./scripts/config --set-str CONFIG_LOCALVERSION "-android14-11-g78a0a76cd7b7"
+          make -j$(nproc) ARCH=arm64 LLVM=1 LLVM_IAS=1 Image
+
+      - name: Upload Patched Kernel Image
+        uses: actions/upload-artifact@v4
+        with:
+          name: POCO-M8-Pro-2.8GHz-Image
+          path: kernel_build/kernel/arch/arm64/boot/Image
+
+
+
+
